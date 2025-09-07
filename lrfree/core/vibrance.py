@@ -9,10 +9,10 @@ from .colour import get_luminance, rgb_to_oklab, oklab_to_rgb
 
 def vibrance_saturation(img: np.ndarray, params: Dict[str, Any]) -> np.ndarray:
     """
-    Apply vibrance and saturation adjustments
+    Apply vibrance and saturation adjustments - 使用保守的RGB方法
     
     Args:
-        img: Image in ACEScg linear space (H, W, 3)
+        img: Image in sRGB-linear space (H, W, 3)
         params: Dictionary containing 'vibrance' and 'saturation' parameters
         
     Returns:
@@ -21,30 +21,47 @@ def vibrance_saturation(img: np.ndarray, params: Dict[str, Any]) -> np.ndarray:
     vibrance = params.get('vibrance', 0.0) / 100.0  # -100 to 100
     saturation = params.get('saturation', 0.0) / 100.0  # -100 to 100
     
-    # Convert to OKLab for better color manipulation
-    oklab = rgb_to_oklab(img)
+    if vibrance == 0 and saturation == 0:
+        return img
     
-    # Apply saturation adjustment (affects all colors equally)
+    # 使用保守的RGB方法，避免OKLab轉換問題
+    result = img.copy()
+    
+    # 計算亮度（避免影響亮度）
+    luma = 0.299 * result[:, :, 0] + 0.587 * result[:, :, 1] + 0.114 * result[:, :, 2]
+    
+    # 應用飽和度調整
     if saturation != 0:
-        oklab[:, :, 1] *= (1.0 + saturation)  # a* channel
-        oklab[:, :, 2] *= (1.0 + saturation)  # b* channel
+        # 限制飽和度調整範圍
+        sat_factor = 1.0 + np.clip(saturation, -0.5, 1.0)
+        
+        # 對每個通道應用飽和度調整
+        for c in range(3):
+            # 計算與中灰的距離
+            diff = result[:, :, c] - luma
+            # 應用飽和度調整
+            result[:, :, c] = luma + diff * sat_factor
     
-    # Apply vibrance adjustment (protects skin tones and high chroma areas)
+    # 應用自然飽和度調整
     if vibrance != 0:
-        # Calculate chroma (distance from neutral)
-        chroma = np.sqrt(oklab[:, :, 1]**2 + oklab[:, :, 2]**2)
+        # 限制自然飽和度調整範圍
+        vib_factor = 1.0 + np.clip(vibrance, -0.5, 1.0)
         
-        # Create vibrance mask (protect high chroma areas)
-        # Vibrance affects low chroma areas more than high chroma areas
-        vibrance_mask = 1.0 - np.clip(chroma * 2.0, 0.0, 1.0)
+        # 計算當前飽和度
+        current_sat = np.sqrt((result[:, :, 0] - luma)**2 + 
+                            (result[:, :, 1] - luma)**2 + 
+                            (result[:, :, 2] - luma)**2)
         
-        # Apply vibrance adjustment
-        vibrance_factor = 1.0 + vibrance * vibrance_mask
-        oklab[:, :, 1] *= vibrance_factor
-        oklab[:, :, 2] *= vibrance_factor
+        # 創建自然飽和度遮罩（保護高飽和度區域）
+        vibrance_mask = 1.0 - np.clip(current_sat * 2.0, 0.0, 1.0)
+        
+        # 應用自然飽和度調整
+        for c in range(3):
+            diff = result[:, :, c] - luma
+            result[:, :, c] = luma + diff * (1.0 + (vib_factor - 1.0) * vibrance_mask)
     
-    # Convert back to RGB
-    result = oklab_to_rgb(oklab)
+    # 確保結果在有效範圍內
+    result = np.clip(result, 0.0, 1.0)
     
     # Ensure float32 output
     return result.astype(np.float32)

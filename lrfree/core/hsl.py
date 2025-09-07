@@ -1,10 +1,15 @@
 """
 HSL/Color Mixer processing node
+
+Contract: expects and returns sRGB-linear RGB float32 [0,1].
+Note: Previous comment mentioning ACEScg was incorrect; our core pipeline uses
+      sRGB-linear (see color_adapter.ensure_linear_image and related loaders).
 """
 
 import numpy as np
 from typing import Dict, Any, List
 from .colour import rgb_to_oklab, oklab_to_rgb
+from .color_adapter import linear_to_srgb, srgb_to_linear
 
 
 def hsl_mixer(img: np.ndarray, params: Dict[str, Any]) -> np.ndarray:
@@ -12,7 +17,7 @@ def hsl_mixer(img: np.ndarray, params: Dict[str, Any]) -> np.ndarray:
     Apply HSL color mixer adjustments
     
     Args:
-        img: Image in ACEScg linear space (H, W, 3)
+        img: Image in sRGB-linear space (H, W, 3), float32 in [0,1]
         params: Dictionary containing HSL parameters
         
     Returns:
@@ -22,14 +27,26 @@ def hsl_mixer(img: np.ndarray, params: Dict[str, Any]) -> np.ndarray:
     hue = params.get('hue', [0] * 9)    # 9 color bins
     sat = params.get('sat', [0] * 9)    # 9 color bins
     lum = params.get('lum', [0] * 9)    # 9 color bins
+
+    # No-op diagnostic: if all params are zero, test roundtrip and return img unchanged
+    if all(abs(x) < 1e-9 for x in hue + sat + lum):
+        try:
+            oklab = rgb_to_oklab(img)
+            roundtrip = oklab_to_rgb(oklab)
+            diff = np.abs(roundtrip - img)
+            print("[HSL noop] max abs diff:", float(diff.max()))
+            print("[HSL noop] mean abs diff:", float(diff.mean()))
+        except Exception as e:
+            print("[HSL noop] roundtrip error:", e)
+        return img
     
     if mode == 'oklab':
-        return hsl_mixer_oklab(img, hue, sat, lum)
+        return hsl_mixer_oklab(img, hue, sat, lum, params)
     else:
         return hsl_mixer_hsv(img, hue, sat, lum)
 
 
-def hsl_mixer_oklab(img: np.ndarray, hue: List[float], sat: List[float], lum: List[float]) -> np.ndarray:
+def hsl_mixer_oklab(img: np.ndarray, hue: List[float], sat: List[float], lum: List[float], params: Dict[str, Any]) -> np.ndarray:
     """
     Apply HSL mixer using OKLab color space
     
@@ -42,50 +59,98 @@ def hsl_mixer_oklab(img: np.ndarray, hue: List[float], sat: List[float], lum: Li
     Returns:
         HSL adjusted image
     """
+    # Step 1: Contract checks (diagnostic)
+    assert img.dtype == np.float32, f"dtype={img.dtype}"
+    m, M = float(img.min()), float(img.max())
+    assert m >= -1e-6 and M <= 1.0 + 1e-6, f"range=({m},{M})"
+
     # Convert to OKLab
     oklab = rgb_to_oklab(img)
-    
-    # Define color ranges for 9 bins
-    # This is a simplified mapping - real implementation would be more sophisticated
-    color_ranges = [
-        (0, 20),      # Red
-        (20, 40),     # Orange
-        (40, 60),     # Yellow
-        (60, 80),     # Green
-        (80, 100),    # Cyan
-        (100, 120),   # Blue
-        (120, 140),   # Purple
-        (140, 160),   # Magenta
-        (160, 180)    # Pink
-    ]
-    
-    # Convert hue to degrees
-    hue_degrees = oklab[:, :, 1] * 180.0  # a* channel represents green-red
-    sat_channel = oklab[:, :, 2]          # b* channel represents blue-yellow
-    
-    # Apply adjustments for each color bin
-    for i, (hue_min, hue_max) in enumerate(color_ranges):
-        # Create mask for this color range
-        if i < 8:  # First 8 bins
-            mask = (hue_degrees >= hue_min) & (hue_degrees < hue_max)
-        else:  # Last bin wraps around
-            mask = (hue_degrees >= hue_min) | (hue_degrees < 20)
-        
-        if np.any(mask):
-            # Apply hue adjustment
-            hue_adj = hue[i] / 100.0
-            oklab[mask, 1] += hue_adj * 0.1
-            
-            # Apply saturation adjustment
-            sat_adj = sat[i] / 100.0
-            oklab[mask, 2] *= (1.0 + sat_adj)
-            
-            # Apply luminance adjustment
-            lum_adj = lum[i] / 100.0
-            oklab[mask, 0] *= (1.0 + lum_adj)
-    
-    # Convert back to RGB
+
+    # Step 2: Smoke test prints (diagnostic)
+    try:
+        h, w = img.shape[:2]
+        sample_idx = [
+            (h // 4, w // 4),
+            (h // 2, w // 2),
+            (3 * h // 4, 3 * w // 4),
+        ]
+        for (yy, xx) in sample_idx:
+            Ls, as_, bs_ = oklab[yy, xx]
+            Csample = float((as_ * as_ + bs_ * bs_) ** 0.5)
+            print(f"[OKLab sample] L={Ls:.3f} a={as_:.3f} b={bs_:.3f} C={Csample:.3f}")
+    except Exception:
+        pass
+
+    # Extract channels
+    L = oklab[:, :, 0]
+    a = oklab[:, :, 1]
+    b = oklab[:, :, 2]
+
+    # Compute LCH (h in radians and degrees)
+    hue_rad = np.arctan2(b, a)  # (-pi, pi]
+    hue_deg = (np.degrees(hue_rad) + 360.0) % 360.0
+    chroma = np.sqrt(a * a + b * b) + 1e-12
+
+    # 9 bin centers and widths
+    bin_centers = np.array([20, 60, 100, 140, 180, 220, 260, 300, 340], dtype=np.float32)
+    bin_half_width = float(params.get('bin_width_deg', 30.0))
+
+    # Helper for angular distance
+    def ang_dist(a_deg, b_deg):
+        d = np.abs((a_deg - b_deg + 180.0) % 360.0 - 180.0)
+        return d
+
+    # Precompute lightness and chroma weights
+    chroma_threshold = 0.005
+    chroma_weight = np.clip((chroma - chroma_threshold) / (0.25 - chroma_threshold), 0.0, 1.0)
+    light_weight = np.clip((L - 0.05) / (0.95 - 0.05), 0.0, 1.0)
+    # Use average instead of product to avoid over-suppressing
+    base_weight = 0.5 * chroma_weight + 0.5 * light_weight
+
+    # For each bin, apply weighted H/S/L
+    for i, center in enumerate(bin_centers):
+        # Smooth cosine weight over hue
+        d = ang_dist(hue_deg, center)
+        w_hue = np.where(d <= bin_half_width, 0.5 * (1.0 + np.cos(np.pi * d / bin_half_width)), 0.0)
+        # Re-enable base weighting with a small baseline to ensure visibility
+        w = (0.2 + 0.8 * base_weight) * w_hue
+        if not np.any(w > 1e-6):
+            continue
+
+        # Hue delta in degrees (weighted)
+        delta_h = (hue[i] / 100.0) * 45.0
+        if delta_h != 0.0:
+            hue_rad = hue_rad + np.radians(delta_h) * w
+
+        # Saturation: scale chroma (LCH)
+        s_adj = sat[i] / 100.0
+        if s_adj != 0.0:
+            chroma = chroma * (1.0 + s_adj * w)
+
+        # Luminance: additive (lerp-like)
+        l_adj = (lum[i] / 100.0) * 0.2  # map to ~[-0.2, 0.2]
+        if l_adj != 0.0:
+            L = L + w * l_adj
+
+    # Recombine a,b from updated LCH
+    a = chroma * np.cos(hue_rad)
+    b = chroma * np.sin(hue_rad)
+    oklab[:, :, 0] = L
+    oklab[:, :, 1] = a
+    oklab[:, :, 2] = b
+
+    # Convert back to linear RGB
     result = oklab_to_rgb(oklab)
+    # Simple gamut compression: per-pixel scale if any channel > 1
+    max_chan = np.maximum(np.maximum(result[..., 0], result[..., 1]), result[..., 2])
+    over = max_chan > 1.0
+    if np.any(over):
+        scale = (1.0 / (max_chan[over] + 1e-12)).astype(np.float32)
+        result[over, 0] *= scale
+        result[over, 1] *= scale
+        result[over, 2] *= scale
+    result = np.clip(result, 0.0, 1.0)
     
     # Ensure float32 output
     return result.astype(np.float32)
@@ -104,20 +169,21 @@ def hsl_mixer_hsv(img: np.ndarray, hue: List[float], sat: List[float], lum: List
     Returns:
         HSL adjusted image
     """
-    # Convert to HSV
-    hsv = rgb_to_hsv(img)
+    # Convert to HSV in sRGB gamma space
+    sr = np.clip(linear_to_srgb(img), 0.0, 1.0)
+    hsv = rgb_to_hsv(sr)
     
-    # Define color ranges for 9 bins
+    # Define color ranges for 9 bins (degrees 0..360)
     color_ranges = [
-        (0, 20),      # Red
-        (20, 40),     # Orange
-        (40, 60),     # Yellow
-        (60, 80),     # Green
-        (80, 100),    # Cyan
-        (100, 120),   # Blue
-        (120, 140),   # Purple
-        (140, 160),   # Magenta
-        (160, 180)    # Pink
+        (0, 40),      # Red
+        (40, 80),     # Orange
+        (80, 120),    # Yellow
+        (120, 160),   # Green
+        (160, 200),   # Cyan
+        (200, 240),   # Blue
+        (240, 280),   # Purple
+        (280, 320),   # Magenta
+        (320, 360)    # Pink
     ]
     
     # Apply adjustments for each color bin
@@ -131,7 +197,7 @@ def hsl_mixer_hsv(img: np.ndarray, hue: List[float], sat: List[float], lum: List
         if np.any(mask):
             # Apply hue adjustment
             hue_adj = hue[i] / 100.0
-            hsv[mask, 0] = (hsv[mask, 0] + hue_adj * 10.0) % 360.0
+            hsv[mask, 0] = (hsv[mask, 0] + hue_adj * 30.0) % 360.0
             
             # Apply saturation adjustment
             sat_adj = sat[i] / 100.0
@@ -141,8 +207,9 @@ def hsl_mixer_hsv(img: np.ndarray, hue: List[float], sat: List[float], lum: List
             lum_adj = lum[i] / 100.0
             hsv[mask, 2] = np.clip(hsv[mask, 2] * (1.0 + lum_adj), 0.0, 1.0)
     
-    # Convert back to RGB
-    result = hsv_to_rgb(hsv)
+    # Convert back to linear RGB
+    sr2 = hsv_to_rgb(hsv)
+    result = srgb_to_linear(np.clip(sr2, 0.0, 1.0))
     
     # Ensure float32 output
     return result.astype(np.float32)

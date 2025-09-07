@@ -69,11 +69,11 @@ def calculate_white_balance_gains(temp: float, tint: float) -> np.ndarray:
         g_gain = 1.0 - 0.1 * (temp - 7000) / 3000
         b_gain = 1.0
     
-    # 色調調整 (洋紅-綠色軸)
+    # 色調調整 (洋紅-綠色軸) - 增強效果
     tint_factor = tint / 100.0
-    r_gain += tint_factor * 0.1
-    g_gain -= tint_factor * 0.05
-    b_gain += tint_factor * 0.1
+    r_gain += tint_factor * 0.3  # 增加紅色調整
+    g_gain -= tint_factor * 0.2  # 增加綠色調整
+    b_gain += tint_factor * 0.3  # 增加藍色調整
     
     # 正規化，保持平均亮度
     gains = np.array([r_gain, g_gain, b_gain])
@@ -262,4 +262,6 @@ def white_balance_presets(img: np.ndarray, params: Dict[str, Any]) -> np.ndarray
         return white_balance(img, {"temp": temp, "tint": tint})
     else:
         return img
+
+
 

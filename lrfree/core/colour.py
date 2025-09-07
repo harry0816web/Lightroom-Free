@@ -212,40 +212,33 @@ def get_luminance(rgb: np.ndarray) -> np.ndarray:
     return np.sum(rgb * weights, axis=2)
 
 
-def rgb_to_oklab(rgb: np.ndarray) -> np.ndarray:
-    """Convert RGB to OKLab color space"""
-    # Convert to linear RGB first
-    linear = srgb_to_linear(rgb)
+def rgb_to_oklab(rgb_linear: np.ndarray) -> np.ndarray:
+    """Convert linear sRGB to OKLab using official matrices."""
+    linear = rgb_linear
     
-    # OKLab transformation matrix
-    lms = np.array([
+    # RGB to LMS
+    rgb_to_lms = np.array([
         [0.4122214708, 0.5363325363, 0.0514459929],
         [0.2119034982, 0.6806995451, 0.1073969566],
         [0.0883024619, 0.2817188376, 0.6299787005]
-    ])
+    ], dtype=np.float32)
+    h, w, _ = linear.shape
+    rgb_flat = linear.reshape(-1, 3)
+    lms_flat = rgb_flat @ rgb_to_lms.T
+    lms_cbrt_flat = np.cbrt(lms_flat)
     
-    # Apply matrix and cube root
-    h, w, c = linear.shape
-    linear_flat = linear.reshape(-1, 3)
-    lms_flat = linear_flat @ lms.T
-    lms_flat = lms_flat ** (1.0 / 3.0)
-    lms = lms_flat.reshape(h, w, 3)
-    
-    # Convert to OKLab
-    oklab_matrix = np.array([
+    # LMS to OKLab
+    lms_to_oklab = np.array([
         [0.2104542553, 0.7936177850, -0.0040720468],
         [1.9779984951, -2.4285922050, 0.4505937099],
         [0.0259040371, 0.7827717662, -0.8086757660]
-    ])
-    
-    oklab_flat = lms_flat @ oklab_matrix.T
-    oklab = oklab_flat.reshape(h, w, 3)
-    
-    return oklab
+    ], dtype=np.float32)
+    oklab_flat = lms_cbrt_flat @ lms_to_oklab.T
+    return oklab_flat.reshape(h, w, 3)
 
 
 def oklab_to_rgb(oklab: np.ndarray) -> np.ndarray:
-    """Convert OKLab to RGB"""
+    """Convert OKLab to linear RGB (returns linear RGB in [0,1])."""
     # OKLab to LMS
     lms_matrix = np.array([
         [1.0000000000, 0.3963377774, 0.2158037573],
@@ -260,6 +253,7 @@ def oklab_to_rgb(oklab: np.ndarray) -> np.ndarray:
     
     # Cube and convert to linear RGB
     lms = lms ** 3.0
+    lms_cubed_flat = lms.reshape(-1, 3)
     
     # LMS to RGB
     rgb_matrix = np.array([
@@ -268,10 +262,8 @@ def oklab_to_rgb(oklab: np.ndarray) -> np.ndarray:
         [-0.0041960863, -0.7034186147, 1.7076147010]
     ])
     
-    rgb_flat = lms_flat @ rgb_matrix.T
+    rgb_flat = lms_cubed_flat @ rgb_matrix.T
     rgb = rgb_flat.reshape(h, w, 3)
     
-    # Convert to sRGB
-    rgb = linear_to_srgb(rgb)
-    
+    # Return linear RGB (do not apply gamma here)
     return rgb
