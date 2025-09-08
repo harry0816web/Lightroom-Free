@@ -26,6 +26,7 @@ try:
     from lrfree.core.wb import white_balance
     from lrfree.core.vibrance import vibrance_saturation
     from lrfree.core.hsl import hsl_mixer
+    from lrfree.core.grading import three_way_grading
     print("成功載入 LR-Free core 模組")
 except ImportError as e:
     print(f"載入 LR-Free core 模組失敗: {e}")
@@ -387,6 +388,93 @@ class LRFreeGUIFinalSolution:
                                         font=("Arial", 10, "bold"))
         self.saturation_label.pack(anchor=tk.W, padx=10)
 
+        # 三向色彩分級
+        grading_bar = tk.Frame(parent, bg='lightblue')
+        grading_bar.pack(fill=tk.X, pady=(30, 5))
+        tk.Label(grading_bar, text="三向色彩分級", font=("Arial", 12, "bold"), bg='lightblue', fg='black').pack(side=tk.LEFT)
+        ttk.Button(grading_bar, text="重置", command=self.reset_grading, style="MiniReset.TButton", width=6).pack(side=tk.RIGHT, padx=10)
+
+        # 平衡
+        tk.Label(parent, text="平衡 (Shadows ↔ Highlights)", bg='lightblue', 
+                font=("Arial", 10, "bold")).pack(anchor=tk.W, padx=10)
+        self.grading_balance_var = tk.DoubleVar(value=0.0)
+        self.grad_balance_scale = tk.Scale(parent, from_=-100, to=100, variable=self.grading_balance_var, command=self.update_image,
+                 orient=tk.HORIZONTAL, length=200, resolution=1, bg='lightblue')
+        self.grad_balance_scale.pack(anchor=tk.W, padx=10, pady=5)
+
+        # 陰影
+        shadows_section = tk.LabelFrame(parent, text='Shadows', bg='lightblue', fg='black')
+        shadows_section.pack(fill=tk.X, padx=10, pady=5)
+        tk.Label(shadows_section, text="Hue (°)", bg='lightblue', font=("Arial", 9, "bold")).pack(anchor=tk.W)
+        self.grad_shadows_hue_var = tk.DoubleVar(value=0.0)
+        self.grad_shadows_hue_scale = tk.Scale(shadows_section, from_=-180, to=180, variable=self.grad_shadows_hue_var, command=self.update_image,
+                 orient=tk.HORIZONTAL, length=200, resolution=1, bg='lightblue')
+        self.grad_shadows_hue_scale.pack(anchor=tk.W)
+        tk.Label(shadows_section, text="Sat (%)", bg='lightblue', font=("Arial", 9, "bold")).pack(anchor=tk.W)
+        self.grad_shadows_sat_var = tk.DoubleVar(value=0.0)
+        self.grad_shadows_sat_scale = tk.Scale(shadows_section, from_=-100, to=100, variable=self.grad_shadows_sat_var, command=self.update_image,
+                 orient=tk.HORIZONTAL, length=200, resolution=1, bg='lightblue')
+        self.grad_shadows_sat_scale.pack(anchor=tk.W)
+
+        # 中間調
+        mid_section = tk.LabelFrame(parent, text='Midtones', bg='lightblue', fg='black')
+        mid_section.pack(fill=tk.X, padx=10, pady=5)
+        tk.Label(mid_section, text="Hue (°)", bg='lightblue', font=("Arial", 9, "bold")).pack(anchor=tk.W)
+        self.grad_mid_hue_var = tk.DoubleVar(value=0.0)
+        self.grad_mid_hue_scale = tk.Scale(mid_section, from_=-180, to=180, variable=self.grad_mid_hue_var, command=self.update_image,
+                 orient=tk.HORIZONTAL, length=200, resolution=1, bg='lightblue')
+        self.grad_mid_hue_scale.pack(anchor=tk.W)
+        tk.Label(mid_section, text="Sat (%)", bg='lightblue', font=("Arial", 9, "bold")).pack(anchor=tk.W)
+        self.grad_mid_sat_var = tk.DoubleVar(value=0.0)
+        self.grad_mid_sat_scale = tk.Scale(mid_section, from_=-100, to=100, variable=self.grad_mid_sat_var, command=self.update_image,
+                 orient=tk.HORIZONTAL, length=200, resolution=1, bg='lightblue')
+        self.grad_mid_sat_scale.pack(anchor=tk.W)
+
+        # 高光
+        hi_section = tk.LabelFrame(parent, text='Highlights', bg='lightblue', fg='black')
+        hi_section.pack(fill=tk.X, padx=10, pady=5)
+        tk.Label(hi_section, text="Hue (°)", bg='lightblue', font=("Arial", 9, "bold")).pack(anchor=tk.W)
+        self.grad_high_hue_var = tk.DoubleVar(value=0.0)
+        self.grad_high_hue_scale = tk.Scale(hi_section, from_=-180, to=180, variable=self.grad_high_hue_var, command=self.update_image,
+                 orient=tk.HORIZONTAL, length=200, resolution=1, bg='lightblue')
+        self.grad_high_hue_scale.pack(anchor=tk.W)
+        tk.Label(hi_section, text="Sat (%)", bg='lightblue', font=("Arial", 9, "bold")).pack(anchor=tk.W)
+        self.grad_high_sat_var = tk.DoubleVar(value=0.0)
+        self.grad_high_sat_scale = tk.Scale(hi_section, from_=-100, to=100, variable=self.grad_high_sat_var, command=self.update_image,
+                 orient=tk.HORIZONTAL, length=200, resolution=1, bg='lightblue')
+        self.grad_high_sat_scale.pack(anchor=tk.W)
+
+        # 在拖曳分級相關滑桿時，暫時降低預覽品質以提升即時性
+        def _grading_drag_start(event=None):
+            try:
+                self._prev_quality = self.preview_quality
+                # 降到 0.3 以提升速度
+                self.preview_quality = 0.3
+                # 清除快取，確保即時重算
+                self.cached_preview = None
+                self.last_params = None
+            except Exception:
+                pass
+
+        def _grading_drag_end(event=None):
+            try:
+                # 還原使用者設定
+                if hasattr(self, '_prev_quality') and self._prev_quality:
+                    self.preview_quality = self._prev_quality
+                # 觸發一次更新
+                self.update_image()
+            except Exception:
+                pass
+
+        for scale in (
+            self.grad_balance_scale,
+            self.grad_shadows_hue_scale, self.grad_shadows_sat_scale,
+            self.grad_mid_hue_scale, self.grad_mid_sat_scale,
+            self.grad_high_hue_scale, self.grad_high_sat_scale
+        ):
+            scale.bind('<ButtonPress-1>', _grading_drag_start)
+            scale.bind('<ButtonRelease-1>', _grading_drag_end)
+
         # HSL/色彩混合器
         hsl_bar = tk.Frame(parent, bg='lightblue')
         hsl_bar.pack(fill=tk.X, pady=(30, 5))
@@ -498,18 +586,43 @@ class LRFreeGUIFinalSolution:
         image_container.rowconfigure(0, weight=1)
         
         # 原始圖片
-        original_frame = tk.Frame(image_container, bg='white', relief=tk.SUNKEN, bd=2)
+        original_frame = tk.Frame(
+            image_container,
+            bg='white',
+            relief=tk.FLAT,
+            bd=0,
+            highlightthickness=0
+        )
         original_frame.grid(row=0, column=0, padx=8, pady=8, sticky="nsew")
         
         tk.Label(original_frame, text="原始照片", font=("Arial", 12, "bold"), 
                 bg='white', fg='black').pack(pady=10)
+        # 與右側保持高度一致的占位狀態列
+        try:
+            spacer = tk.Label(original_frame, text="", font=("Arial", 10), bg='white', fg='white')
+            spacer.pack(pady=(0, 5))
+        except Exception:
+            pass
         
         # 使用 Canvas 顯示圖片
-        self.original_canvas = tk.Canvas(original_frame, bg='lightgray')
+        self.original_canvas = tk.Canvas(
+            original_frame,
+            bg='lightgray',
+            borderwidth=0,
+            highlightthickness=2,
+            highlightbackground='#A3A3A3',
+            highlightcolor='#A3A3A3'
+        )
         self.original_canvas.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
         
         # 調整後圖片
-        processed_frame = tk.Frame(image_container, bg='white', relief=tk.SUNKEN, bd=2)
+        processed_frame = tk.Frame(
+            image_container,
+            bg='white',
+            relief=tk.FLAT,
+            bd=0,
+            highlightthickness=0
+        )
         processed_frame.grid(row=0, column=1, padx=8, pady=8, sticky="nsew")
         
         tk.Label(processed_frame, text="調整後照片", font=("Arial", 12, "bold"), 
@@ -521,7 +634,14 @@ class LRFreeGUIFinalSolution:
         self.process_status_label.pack(pady=(0, 5))
         
         # 使用 Canvas 顯示圖片
-        self.processed_canvas = tk.Canvas(processed_frame, bg='lightgray')
+        self.processed_canvas = tk.Canvas(
+            processed_frame,
+            bg='lightgray',
+            borderwidth=0,
+            highlightthickness=2,
+            highlightbackground='#A3A3A3',
+            highlightcolor='#A3A3A3'
+        )
         self.processed_canvas.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
         # 視窗縮放時，依 Canvas 尺寸重繪，保持比例
@@ -533,6 +653,15 @@ class LRFreeGUIFinalSolution:
                 self.display_image(self.current_image, self.processed_canvas)
         self.original_canvas.bind('<Configure>', _redraw_original)
         self.processed_canvas.bind('<Configure>', _redraw_processed)
+        # 在任何滑桿改變時，也請求重繪（避免畫面不更新）
+        try:
+            for scale in (
+                self.exposure_scale, self.contrast_scale, self.temp_scale,
+                self.tint_scale, self.vibrance_scale, self.saturation_scale,
+            ):
+                scale.configure(command=lambda v: (self.update_image(),))
+        except Exception:
+            pass
         
         print("圖片顯示區域創建完成")
     
@@ -727,6 +856,7 @@ class LRFreeGUIFinalSolution:
                 'hsl_hue': tuple(hsl_params_local.get('hue', [])),
                 'hsl_sat': tuple(hsl_params_local.get('sat', [])),
                 'hsl_lum': tuple(hsl_params_local.get('lum', [])),
+                'grading': tuple(self._collect_grading_params().items()) if hasattr(self, 'grading_balance_var') else None,
             }
             
             # 檢查參數是否改變
@@ -795,16 +925,24 @@ class LRFreeGUIFinalSolution:
             if self.stop_update:
                 return
             
-            # 緩存預覽
+            # 三向色彩分級
+            if hasattr(self, 'grading_balance_var') and self._grading_is_effective():
+                grading_params = self._collect_grading_params()
+                preview_image = three_way_grading(preview_image.copy(), grading_params)
+
+            if self.stop_update:
+                return
+
+            # 緩存預覽（僅在最新參數集下快取）
             self.cached_preview = preview_image
             self.last_params = current_params.copy()
             
             # 更新current_image用於匯出
             self.current_image = preview_image.copy()
             
-            # 在主線程中更新UI
+            # 在主線程中更新UI（每次都強制重繪，避免快取造成不更新）
             try:
-                self.root.after(0, lambda: self.display_image(preview_image, self.processed_canvas))
+                self.root.after(0, lambda: self.display_image(preview_image.copy(), self.processed_canvas))
                 self.root.after(0, self.update_labels)
                 self.root.after(0, lambda: self.process_status_label.config(text=""))
             except tk.TclError:
@@ -856,6 +994,44 @@ class LRFreeGUIFinalSolution:
             'sat': sat,
             'lum': lum,
         }
+
+    def _collect_grading_params(self):
+        """收集 三向色彩分級 參數"""
+        shadows = {'hue': 0.0, 'sat': 0.0}
+        midtones = {'hue': 0.0, 'sat': 0.0}
+        highlights = {'hue': 0.0, 'sat': 0.0}
+        balance = 0.0
+        try:
+            shadows['hue'] = float(self.grad_shadows_hue_var.get())
+            shadows['sat'] = float(self.grad_shadows_sat_var.get())
+            midtones['hue'] = float(self.grad_mid_hue_var.get())
+            midtones['sat'] = float(self.grad_mid_sat_var.get())
+            highlights['hue'] = float(self.grad_high_hue_var.get())
+            highlights['sat'] = float(self.grad_high_sat_var.get())
+            balance = float(self.grading_balance_var.get())
+        except Exception:
+            pass
+        return {
+            'shadows': shadows,
+            'midtones': midtones,
+            'highlights': highlights,
+            'balance': balance,
+        }
+
+    def _grading_is_effective(self):
+        """檢查分級參數是否非零，避免不必要計算"""
+        try:
+            if abs(self.grading_balance_var.get()) > 0.0001:
+                return True
+            if any(abs(v.get()) > 0.0001 for v in (
+                self.grad_shadows_hue_var, self.grad_shadows_sat_var,
+                self.grad_mid_hue_var, self.grad_mid_sat_var,
+                self.grad_high_hue_var, self.grad_high_sat_var
+            )):
+                return True
+        except Exception:
+            return False
+        return False
 
     def _has_nonzero_hsl(self, hsl_params):
         """檢查 HSL 是否有任何非零調整"""
@@ -979,6 +1155,11 @@ class LRFreeGUIFinalSolution:
         hsl_params = self._collect_hsl_params()
         processed = hsl_mixer(processed.copy(), hsl_params)
         
+        # 應用 三向色彩分級
+        if hasattr(self, 'grading_balance_var') and self._grading_is_effective():
+            grading_params = self._collect_grading_params()
+            processed = three_way_grading(processed.copy(), grading_params)
+        
         return processed
     
     def reset_params(self):
@@ -989,6 +1170,22 @@ class LRFreeGUIFinalSolution:
         self.tint_var.set(0.0)
         self.vibrance_var.set(0.0)
         self.saturation_var.set(0.0)
+        
+        # 重置 三向色彩分級
+        if hasattr(self, 'grading_balance_var'):
+            self.grading_balance_var.set(0.0)
+        if hasattr(self, 'grad_shadows_hue_var'):
+            self.grad_shadows_hue_var.set(0.0)
+        if hasattr(self, 'grad_shadows_sat_var'):
+            self.grad_shadows_sat_var.set(0.0)
+        if hasattr(self, 'grad_mid_hue_var'):
+            self.grad_mid_hue_var.set(0.0)
+        if hasattr(self, 'grad_mid_sat_var'):
+            self.grad_mid_sat_var.set(0.0)
+        if hasattr(self, 'grad_high_hue_var'):
+            self.grad_high_hue_var.set(0.0)
+        if hasattr(self, 'grad_high_sat_var'):
+            self.grad_high_sat_var.set(0.0)
 
         # 重置 HSL 混色器
         if hasattr(self, 'hsl_mode_var'):
@@ -1049,6 +1246,24 @@ class LRFreeGUIFinalSolution:
         if hasattr(self, 'hsl_lum_vars'):
             for v in self.hsl_lum_vars:
                 v.set(0.0)
+        self.update_labels()
+        self.update_image()
+
+    def reset_grading(self):
+        if hasattr(self, 'grading_balance_var'):
+            self.grading_balance_var.set(0.0)
+        if hasattr(self, 'grad_shadows_hue_var'):
+            self.grad_shadows_hue_var.set(0.0)
+        if hasattr(self, 'grad_shadows_sat_var'):
+            self.grad_shadows_sat_var.set(0.0)
+        if hasattr(self, 'grad_mid_hue_var'):
+            self.grad_mid_hue_var.set(0.0)
+        if hasattr(self, 'grad_mid_sat_var'):
+            self.grad_mid_sat_var.set(0.0)
+        if hasattr(self, 'grad_high_hue_var'):
+            self.grad_high_hue_var.set(0.0)
+        if hasattr(self, 'grad_high_sat_var'):
+            self.grad_high_sat_var.set(0.0)
         self.update_labels()
         self.update_image()
 

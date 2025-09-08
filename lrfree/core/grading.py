@@ -30,9 +30,14 @@ def three_way_grading(img: np.ndarray, params: Dict[str, Any]) -> np.ndarray:
     luminance = get_luminance(img)
     
     # Create masks for shadows, midtones, and highlights
-    shadow_mask = luminance < 0.3
-    midtone_mask = (luminance >= 0.3) & (luminance < 0.7)
-    highlight_mask = luminance >= 0.7
+    # Balance parameter shifts the transition points
+    balance_factor = balance / 100.0  # -1 to 1
+    shadow_threshold = 0.3 + balance_factor * 0.1  # 0.2 to 0.4
+    highlight_threshold = 0.7 + balance_factor * 0.1  # 0.6 to 0.8
+    
+    shadow_mask = luminance < shadow_threshold
+    midtone_mask = (luminance >= shadow_threshold) & (luminance < highlight_threshold)
+    highlight_mask = luminance >= highlight_threshold
     
     # Apply shadow grading
     if np.any(shadow_mask):
@@ -73,26 +78,8 @@ def three_way_grading(img: np.ndarray, params: Dict[str, Any]) -> np.ndarray:
         oklab[highlight_mask, 1] *= (1.0 + highlight_sat)
         oklab[highlight_mask, 2] *= (1.0 + highlight_sat)
     
-    # Apply balance adjustment
-    if balance != 0:
-        balance_factor = balance / 100.0
-        
-        # Adjust the transition between shadows and highlights
-        # Positive balance shifts towards highlights, negative towards shadows
-        transition_mask = (luminance >= 0.2) & (luminance < 0.8)
-        if np.any(transition_mask):
-            # Create smooth transition based on balance
-            transition_strength = np.abs(luminance - 0.5) * 2.0  # 0 at 0.5, 1 at 0 and 1
-            if balance > 0:
-                # Shift towards highlights
-                transition_strength = 1.0 - transition_strength
-            else:
-                # Shift towards shadows
-                transition_strength = transition_strength
-            
-            # Apply balance adjustment
-            oklab[transition_mask, 1] *= (1.0 + balance_factor * transition_strength * 0.1)
-            oklab[transition_mask, 2] *= (1.0 + balance_factor * transition_strength * 0.1)
+    # Balance is now applied by shifting the luminance thresholds above
+    # No additional balance processing needed
     
     # Convert back to RGB
     result = oklab_to_rgb(oklab)
@@ -125,10 +112,14 @@ def three_way_grading_advanced(img: np.ndarray, params: Dict[str, Any]) -> np.nd
     # Calculate luminance
     luminance = get_luminance(img)
     
-    # Create masks with adjustable ranges
-    shadow_mask = luminance < shadow_range
-    midtone_mask = (luminance >= shadow_range) & (luminance < highlight_range)
-    highlight_mask = luminance >= highlight_range
+    # Create masks with adjustable ranges, modified by balance
+    balance_factor = balance / 100.0  # -1 to 1
+    shadow_range_adj = shadow_range + balance_factor * 0.1
+    highlight_range_adj = highlight_range + balance_factor * 0.1
+    
+    shadow_mask = luminance < shadow_range_adj
+    midtone_mask = (luminance >= shadow_range_adj) & (luminance < highlight_range_adj)
+    highlight_mask = luminance >= highlight_range_adj
     
     # Apply shadow grading
     if np.any(shadow_mask):
@@ -181,23 +172,8 @@ def three_way_grading_advanced(img: np.ndarray, params: Dict[str, Any]) -> np.nd
         # Apply luminance
         oklab[highlight_mask, 0] *= (1.0 + highlight_lum)
     
-    # Apply balance adjustment
-    if balance != 0:
-        balance_factor = balance / 100.0
-        
-        # Create smooth transition
-        transition_mask = (luminance >= 0.1) & (luminance < 0.9)
-        if np.any(transition_mask):
-            # Create smooth transition based on balance
-            transition_strength = np.abs(luminance - 0.5) * 2.0
-            if balance > 0:
-                transition_strength = 1.0 - transition_strength
-            else:
-                transition_strength = transition_strength
-            
-            # Apply balance adjustment
-            oklab[transition_mask, 1] *= (1.0 + balance_factor * transition_strength * 0.1)
-            oklab[transition_mask, 2] *= (1.0 + balance_factor * transition_strength * 0.1)
+    # Balance is now applied by shifting the luminance thresholds above
+    # No additional balance processing needed
     
     # Convert back to RGB
     result = oklab_to_rgb(oklab)
